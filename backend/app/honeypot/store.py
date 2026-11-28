@@ -125,3 +125,20 @@ def record_event(
             conn.commit()
     except Exception as e:  # fail-safe: never propagate
         logger.warning(f"Honeypot event write failed: {e}")
+
+    # Fire-and-forget mirror to the rootwatch federation endpoint. The raw
+    # observed ``ip`` goes out as-is — rootwatch hashes centrally (unlike
+    # this store, which hashes locally). Detached task/thread, own timeout,
+    # errors swallowed inside: a rootwatch outage can never break or delay
+    # the trap. No-op unless HONEYPOT_FORWARD_* is set.
+    try:
+        from .forward import build_event, schedule
+
+        schedule(
+            build_event(
+                ip=ip, method=method, path=path, surface=surface,
+                action=action, status=int(status), body=body, meta=meta,
+            )
+        )
+    except Exception:
+        pass
