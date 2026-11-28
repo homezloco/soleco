@@ -2,7 +2,7 @@
 FastAPI application main module.
 """
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, APIRouter, Query, Depends
+from fastapi import FastAPI, APIRouter, Query, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from prometheus_client import make_asgi_app
 import asyncio
@@ -29,17 +29,29 @@ from app.routers.analytics import router as analytics_router
 from app.routers.solana import router as solana_router
 from app.routers.solana_token import router as solana_token_router
 
-from app.utils.solana_rpc import get_connection_pool, DEFAULT_RPC_ENDPOINTS
+from app.utils.solana_rpc import get_connection_pool, DEFAULT_RPC_ENDPOINTS, sanitize_url
 from app.dependencies.solana import get_query_handler
 from app.utils.logging_config import setup_logging
 from app.database.middleware import CacheMiddleware
+from app.honeypot.middleware import HoneypotMiddleware
 from app.tasks.pump_data_collector import run_data_collection
 from app.scripts.schedule_rpc_pool_update import start_scheduler as start_rpc_pool_scheduler
 from app.utils.solana_query import SolanaQueryHandler
 from app.utils.cache.database_cache import DatabaseCache
+from app.config import Config
 
 # Configure logging
 logger = setup_logging('app.main')
+
+
+def admin_endpoints_enabled() -> bool:
+    """
+    Destructive/admin-tier debug endpoints are opt-in: they run only in
+    DEBUG mode or when SOLECO_ENABLE_ADMIN_ENDPOINTS is set. They perform
+    privileged actions (kicking off RPC-pool scans, spawning scheduler
+    jobs) and must not be reachable on a default unauthenticated deploy.
+    """
+    return Config.DEBUG or os.getenv("SOLECO_ENABLE_ADMIN_ENDPOINTS", "").lower() in ("1", "true", "yes")
 
 # Create a scheduler for background tasks
 scheduler = AsyncIOScheduler()
@@ -266,6 +278,28 @@ app.add_middleware(
 # Add database cache middleware
 app.add_middleware(CacheMiddleware)
 
+# Honeypot trap surface — claims explicit bait paths (fake wp-login/.env/
+# phpinfo/.git/phpMyAdmin/admin console) for unauthenticated probes and
+# records them; all other traffic passes through. Disable with
+# HONEYPOT_ENABLED=0.
+app.add_middleware(HoneypotMiddleware)
+
+
+@app.middleware("http")
+async def security_headers_middleware(request, call_next):
+    """
+    Baseline response headers for every response. CSP is deliberately not
+    set: /docs and /redoc load Swagger/ReDoc assets from a CDN, and a
+    default-src 'self' policy would break them.
+    """
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    return response
+
+
 # Add Prometheus metrics
 metrics_app = make_asgi_app()
 app.mount("/metrics", metrics_app)
@@ -308,6 +342,11 @@ async def test_connection():
 @app.get("/test_scheduler")
 async def test_scheduler_endpoint():
     """Test endpoint to manually start the RPC pool scheduler."""
+    if not admin_endpoints_enabled():
+        raise HTTPException(
+            status_code=403,
+            detail="Disabled. Set SOLECO_ENABLE_ADMIN_ENDPOINTS=1 (or DEBUG=true) to enable debug endpoints."
+        )
     try:
         # Configure scheduler logging
         scheduler_logger = logging.getLogger('app.scripts.schedule_rpc_pool_update')
@@ -350,7 +389,8 @@ async def rpc_pool_status():
     try:
         pool = await get_connection_pool()
         
-        # Get pool information
+        # Get pool information — endpoint URLs are sanitized: RPC URLs
+        # embed API keys (?api-key=...) and this endpoint is unauthenticated.
         status = {
             "initialized": pool._initialized,
             "last_update": pool.last_update,
@@ -359,13 +399,13 @@ async def rpc_pool_status():
             "clients_count": len(pool._clients) if hasattr(pool, "_clients") else 0,
             "available_clients": len(pool._available_clients) if hasattr(pool, "_available_clients") else 0,
             "in_use_clients": len(pool._in_use) if hasattr(pool, "_in_use") else 0,
-            "rate_limited_endpoints": list(pool._rate_limited_endpoints.keys()) if hasattr(pool, "_rate_limited_endpoints") else [],
-            "failed_endpoints": list(pool._failed_endpoints.keys()) if hasattr(pool, "_failed_endpoints") else []
+            "rate_limited_endpoints": [sanitize_url(u) for u in pool._rate_limited_endpoints.keys()] if hasattr(pool, "_rate_limited_endpoints") else [],
+            "failed_endpoints": [sanitize_url(u) for u in pool._failed_endpoints.keys()] if hasattr(pool, "_failed_endpoints") else []
         }
         
         # Try to get the list of endpoints
         if hasattr(pool, "_endpoints"):
-            status["endpoints"] = pool._endpoints
+            status["endpoints"] = [sanitize_url(u) for u in pool._endpoints]
         
         return status
     except Exception as e:
@@ -375,11 +415,21 @@ async def rpc_pool_status():
 @app.get("/update_rpc_pool")
 async def update_rpc_pool_endpoint(max_test: int = 20, max_endpoints: int = 10, quick_mode: bool = False):
     """Manually trigger an RPC pool update."""
+    if not admin_endpoints_enabled():
+        raise HTTPException(
+            status_code=403,
+            detail="Disabled. Set SOLECO_ENABLE_ADMIN_ENDPOINTS=1 (or DEBUG=true) to enable debug endpoints."
+        )
     try:
         from app.scripts.schedule_rpc_pool_update import update_rpc_pool
-        
+
+        # Bound the work an unauthenticated caller can trigger — each test
+        # is an upstream RPC round-trip billed to this server's keys.
+        max_test = max(1, min(max_test, 100))
+        max_endpoints = max(1, min(max_endpoints, 50))
+
         logger.info(f"Manually triggering RPC pool update with max_test={max_test}, max_endpoints={max_endpoints}, quick_mode={quick_mode}")
-        
+
         # Run the update
         await update_rpc_pool(max_test, max_endpoints, quick_mode)
         

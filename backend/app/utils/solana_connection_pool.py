@@ -229,7 +229,7 @@ class SolanaConnectionPool:
             url = endpoint["url"]
             if url in self.endpoint_stats:
                 endpoint_stat = self.endpoint_stats[url].copy()
-                endpoint_stat["url"] = url
+                endpoint_stat["url"] = self._sanitize_url(url)
                 endpoint_stat["name"] = endpoint["name"]
                 
                 # Calculate success rate
@@ -414,24 +414,24 @@ class SolanaConnectionPool:
             for endpoint, client in self.clients.items():
                 normalized_endpoint = endpoint.strip().rstrip('/')
                 if normalized_endpoint == target_endpoint:
-                    logger.debug(f"Found existing client for endpoint {target_endpoint}")
+                    logger.debug(f"Found existing client for endpoint {self._sanitize_url(target_endpoint)}")
                     return client
                 
             # If not found by exact match, try to find by partial match (for API keys)
             for endpoint, client in self.clients.items():
                 # For Helius endpoints, the API key might be different but the base URL is the same
                 if "helius-rpc.com" in endpoint.lower() and "helius-rpc.com" in target_endpoint.lower():
-                    logger.debug(f"Found Helius client (different API key) for {target_endpoint}")
+                    logger.debug(f"Found Helius client (different API key) for {self._sanitize_url(target_endpoint)}")
                     return client
             
             # If we don't have a client for this endpoint, create one
-            logger.info(f"Creating new client for specific endpoint {target_endpoint}")
+            logger.info(f"Creating new client for specific endpoint {self._sanitize_url(target_endpoint)}")
             client = AsyncClient(target_endpoint)
             self.clients[target_endpoint] = client
             return client
             
         except Exception as e:
-            logger.error(f"Error getting specific client for {target_endpoint}: {str(e)}")
+            logger.error(f"Error getting specific client for {self._sanitize_url(target_endpoint)}: {str(e)}")
             return None
         
     def _sanitize_url(self, url):

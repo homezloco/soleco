@@ -21,6 +21,36 @@ from app.config import HELIUS_API_KEY
 
 logger = logging.getLogger(__name__)
 
+
+def sanitize_url(url: Any) -> str:
+    """
+    Strip credentials from an RPC endpoint URL before it is logged or
+    returned over the API.
+
+    Redacts common API-key query parameters (api-key, apikey, api_key,
+    key, token) and any userinfo embedded in the authority. Anything that
+    doesn't look like a URL string is passed back as a redacted marker.
+    """
+    if not isinstance(url, str):
+        return "REDACTED"
+    try:
+        from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
+
+        parts = urlsplit(url)
+        # Drop userinfo (user:pass@host) if present
+        host = parts.hostname or ""
+        if parts.port:
+            host = f"{host}:{parts.port}"
+        sensitive = {"api-key", "apikey", "api_key", "key", "token", "secret", "access_token"}
+        query = urlencode([
+            (k, "REDACTED" if k.lower() in sensitive else v)
+            for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        ])
+        return urlunsplit((parts.scheme, host, parts.path, query, parts.fragment))
+    except Exception:
+        return "REDACTED"
+
+
 # Default configuration for endpoints
 DEFAULT_ENDPOINT_CONFIG = EndpointConfig(
     url="",
@@ -914,7 +944,7 @@ class SolanaConnectionPool:
             self._pool = []
             self._stats = {}
             
-            logger.info(f"Initializing connection pool with endpoints: {valid_endpoints}")
+            logger.info(f"Initializing connection pool with endpoints: {[sanitize_url(e) for e in valid_endpoints]}")
             
             # Try to initialize connections
             successful_connections = 0
