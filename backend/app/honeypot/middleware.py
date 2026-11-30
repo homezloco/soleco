@@ -100,7 +100,11 @@ def _match_decoded(path: str) -> Optional[TrapMatch]:
     p = re.sub(r"^/+", "/", path).lower()
 
     # --- secrets / files (bait content, no login flow) ---
-    if re.match(r"^/\.env(\.|~|$)", p) or p in ("/env", "/_environment"):
+    if (
+        re.match(r"^/\.env(\.|~|$)", p)
+        or p in ("/env", "/_environment", "/env.bak", "/env.old")
+        or re.match(r"^/[\w.-]+\.env$", p)
+    ):
         return ("secrets", "env")
     if p in ("/.git/config", "/.git/head"):
         return ("secrets", "git")
@@ -126,7 +130,17 @@ def _match_decoded(path: str) -> Optional[TrapMatch]:
     if re.match(
         r"^/(backup|dump|db_backup|database|credentials|secrets|server-status"
         r"|server-info|shell|console_jmx|\.ds_store|id_rsa|\.ssh|\.aws|\.docker"
-        r"|_ignition|_debugbar|telescope|horizon|vendor/)",
+        r"|_ignition|_debugbar|telescope|horizon|vendor/"
+        r"|service-account\.json|service_account\.json|serviceaccountkey\.json"
+        r"|firebase-adminsdk\.json|firebase-service-account\.json|\.firebaserc"
+        r"|key\.json|key\.pem|server\.key|\.gcloud/|\.claude|\.cursor|\.codex/"
+        r"|\.gemini/|\.windsurfrules|\.continue/|\.amp/|mcp\.json|\.anthropic/"
+        r"|\.config/openai|\.circleci/|\.travis\.yml|\.drone\.yml"
+        r"|bitbucket-pipelines\.yml|azure-pipelines\.yml|buildspec\.yml"
+        r"|buildspec\.yaml|jenkinsfile|terraform\.tfstate|\.netlify/"
+        r"|netlify\.toml|vercel\.json|\.vercel/|fly\.toml|railway\.toml"
+        r"|wrangler\.toml|serverless\.yml|elmah\.axd|trace\.axd|v1/secret/data"
+        r"|nacos/|litellm/|flowise/)",
         p,
     ):
         return ("secrets", "secrets_403")
