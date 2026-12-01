@@ -5,6 +5,8 @@ from typing import Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 
+from app.dependencies.rate_limiter import create_rate_limiter
+
 # Create router
 router = APIRouter(
     prefix="",  # Remove the prefix as it's already added in main.py
@@ -61,7 +63,7 @@ async def list_wallets():
         max_imported_wallets=MAX_IMPORTED_WALLETS
     )
 
-@router.post("/connect")
+@router.post("/connect", dependencies=[Depends(create_rate_limiter(times=20, seconds=60))])
 async def connect_wallet(request: WalletConnectRequest):
     """
     Connect a wallet.
@@ -72,7 +74,7 @@ async def connect_wallet(request: WalletConnectRequest):
     
     return {"success": True, "message": f"Wallet {wallet_address} connected"}
 
-@router.post("/disconnect")
+@router.post("/disconnect", dependencies=[Depends(create_rate_limiter(times=20, seconds=60))])
 async def disconnect_wallet(request: WalletDisconnectRequest):
     """
     Disconnect a wallet.
@@ -85,16 +87,28 @@ async def disconnect_wallet(request: WalletDisconnectRequest):
     
     return {"success": True, "message": f"Wallet {wallet_address} disconnected"}
 
-@router.post("/import", response_model=WalletImportResponse)
+@router.post("/import", response_model=WalletImportResponse,
+             dependencies=[Depends(create_rate_limiter(times=5, seconds=60))])
 async def import_wallet(request: WalletImportRequest):
     """
     Import a wallet using a private key.
+
+    The private key is used only to derive the public wallet address — it
+    is validated, never stored, and never echoed back. Only the derived
+    public address is added to the imported-wallets list.
     """
-    # In a real implementation, this would validate the private key
-    # and derive the wallet address
-    
-    # For demo purposes, we'll just use a mock address
-    mock_address = f"mock_{request.private_key[:8]}"
+    # Derive the public address from the base58 secret key. Reject
+    # malformed keys instead of fabricating an address from key material
+    # (the previous mock embedded private-key characters in the address).
+    try:
+        from solders.keypair import Keypair
+        keypair = Keypair.from_base58_string(request.private_key.strip())
+        wallet_address = str(keypair.pubkey())
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid private key format")
+    finally:
+        # Drop our only reference to the submitted secret promptly.
+        request.private_key = ""
     
     if len(IMPORTED_WALLETS) >= MAX_IMPORTED_WALLETS:
         raise HTTPException(
@@ -102,11 +116,11 @@ async def import_wallet(request: WalletImportRequest):
             detail=f"Maximum number of imported wallets ({MAX_IMPORTED_WALLETS}) reached"
         )
     
-    if mock_address not in IMPORTED_WALLETS:
-        IMPORTED_WALLETS.append(mock_address)
+    if wallet_address not in IMPORTED_WALLETS:
+        IMPORTED_WALLETS.append(wallet_address)
     
     return WalletImportResponse(
-        wallet_address=mock_address,
+        wallet_address=wallet_address,
         success=True,
         message="Wallet imported successfully"
     )
@@ -124,7 +138,8 @@ async def get_wallet_balance(wallet_address: str):
         wallet_address=wallet_address
     )
 
-@router.post("/sign-transaction", response_model=SignTransactionResponse)
+@router.post("/sign-transaction", response_model=SignTransactionResponse,
+             dependencies=[Depends(create_rate_limiter(times=5, seconds=60))])
 async def sign_transaction(request: SignTransactionRequest):
     """
     Sign a transaction.

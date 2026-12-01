@@ -1,4 +1,5 @@
 from typing import Dict, Any, Optional
+import ast
 import asyncio
 from redis.asyncio import Redis
 import logging
@@ -52,7 +53,15 @@ class DatabaseCache:
         if self._redis:
             data = await self._redis.get(key)
             if data:
-                return eval(data)
+                if isinstance(data, bytes):
+                    data = data.decode("utf-8", errors="replace")
+                # Values are written with str(data) (a Python literal repr).
+                # literal_eval parses the same format without executing code.
+                try:
+                    return ast.literal_eval(data)
+                except (ValueError, SyntaxError) as e:
+                    logger.warning(f"Discarding unparseable cached value for {key}: {e}")
+                    return None
             return None
         return self._cache.get(key)
 

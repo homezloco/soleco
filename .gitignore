@@ -61,6 +61,11 @@ logs/
 /coverage
 .nyc_output
 
+# Local data stores (SQLite caches/captures — can contain API keys and
+# honeypot credential captures; must never be committed)
+*.db
+data/
+
 # Misc
 .DS_Store
 Thumbs.db

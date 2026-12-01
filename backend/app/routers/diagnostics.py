@@ -9,7 +9,7 @@ import sys
 import time
 from typing import Dict, Any, List
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from app.database.utils import export_database_stats, cleanup_database
@@ -43,33 +43,43 @@ async def get_memory_usage() -> Dict[str, float]:
         "percent": process.memory_percent()  # Memory usage as percentage
     }
 
+def _admin_actions_enabled() -> bool:
+    """Destructive/admin diagnostics actions are opt-in via env flag."""
+    import os
+    from app.config import Config
+    return Config.DEBUG or os.getenv("SOLECO_ENABLE_ADMIN_ENDPOINTS", "").lower() in ("1", "true", "yes")
+
+
 @router.get("/database")
-async def get_database_diagnostics(
-    cleanup: bool = Query(False, description="Whether to clean up old records from the database")
-) -> Dict[str, Any]:
+async def get_database_diagnostics() -> Dict[str, Any]:
     """
-    Get database diagnostics.
-    
-    Args:
-        cleanup: Whether to clean up old records from the database
-        
+    Get database diagnostics (read-only).
+
     Returns:
         Database diagnostics
     """
     logger = logging.getLogger("app.routers.diagnostics")
     logger.info("Getting database diagnostics")
-    
-    # Clean up database if requested
-    cleanup_result = None
-    if cleanup:
-        logger.info("Cleaning up database")
-        cleanup_result = cleanup_database()
-    
-    # Get database stats
-    stats = export_database_stats()
-    
-    # Add cleanup result to stats
-    if cleanup_result is not None:
-        stats['cleanup_result'] = cleanup_result
-    
-    return stats
+
+    return export_database_stats()
+
+
+@router.post("/database/cleanup",
+             dependencies=[Depends(create_rate_limiter(times=2, seconds=60))])
+async def post_database_cleanup() -> Dict[str, Any]:
+    """
+    Clean up old records from the database.
+
+    This is a destructive action and is disabled unless the app is in
+    DEBUG mode or SOLECO_ENABLE_ADMIN_ENDPOINTS is set. It was moved off
+    the GET route: a state-changing operation on a GET is triggerable by
+    any cross-origin page load, with no way to require a header.
+    """
+    if not _admin_actions_enabled():
+        raise HTTPException(
+            status_code=403,
+            detail="Database cleanup is disabled. Set SOLECO_ENABLE_ADMIN_ENDPOINTS=1 (or DEBUG=true) to enable it."
+        )
+    logger = logging.getLogger("app.routers.diagnostics")
+    logger.info("Cleaning up database via admin endpoint")
+    return {"cleanup_result": cleanup_database()}
